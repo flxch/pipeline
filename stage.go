@@ -16,7 +16,7 @@ type StageFunc[In, Out any] func(ctx context.Context, in In, emit func(Out) erro
 
 // AddStage adds a stage that applies fn to every item of in.  The stage ends
 // when in is closed and drained, which closes the returned stream.
-func AddStage[In, Out any](p *Pipeline, name string, in Stream[In], fn StageFunc[In, Out], opts ...Option) Stream[Out] {
+func (p *Pipeline) AddStage[In, Out any](name string, in Stream[In], fn StageFunc[In, Out], opts ...Option) Stream[Out] {
 	cfg := p.stageConfig(opts)
 	st := p.newStage(name)
 	src := consume(p, in, name)
@@ -30,8 +30,8 @@ func AddStage[In, Out any](p *Pipeline, name string, in Stream[In], fn StageFunc
 
 // AddMap adds a stage that transforms every item with fn (one output per
 // input).
-func AddMap[In, Out any](p *Pipeline, name string, in Stream[In], fn func(ctx context.Context, in In) (Out, error), opts ...Option) Stream[Out] {
-	return AddStage(p, name, in, func(ctx context.Context, v In, emit func(Out) error) error {
+func (p *Pipeline) AddMap[In, Out any](name string, in Stream[In], fn func(ctx context.Context, in In) (Out, error), opts ...Option) Stream[Out] {
+	return p.AddStage(name, in, func(ctx context.Context, v In, emit func(Out) error) error {
 		o, err := fn(ctx, v)
 		if err != nil {
 			return err
@@ -42,8 +42,8 @@ func AddMap[In, Out any](p *Pipeline, name string, in Stream[In], fn func(ctx co
 
 // AddFilter adds a stage that forwards only the items for which keep returns
 // true.
-func AddFilter[T any](p *Pipeline, name string, in Stream[T], keep func(T) bool, opts ...Option) Stream[T] {
-	return AddStage(p, name, in, func(_ context.Context, v T, emit func(T) error) error {
+func (p *Pipeline) AddFilter[T any](name string, in Stream[T], keep func(T) bool, opts ...Option) Stream[T] {
+	return p.AddStage(name, in, func(_ context.Context, v T, emit func(T) error) error {
 		if keep(v) {
 			return emit(v)
 		}
@@ -52,7 +52,7 @@ func AddFilter[T any](p *Pipeline, name string, in Stream[T], keep func(T) bool,
 }
 
 // AddSink adds a final stage that calls fn for every item of in.
-func AddSink[In any](p *Pipeline, name string, in Stream[In], fn func(ctx context.Context, in In) error, opts ...Option) {
+func (p *Pipeline) AddSink[In any](name string, in Stream[In], fn func(ctx context.Context, in In) error, opts ...Option) {
 	cfg := p.stageConfig(opts)
 	st := p.newStage(name)
 	src := consume(p, in, name)
@@ -67,8 +67,8 @@ func AddSink[In any](p *Pipeline, name string, in Stream[In], fn func(ctx contex
 // AddWriterSink adds a sink that encodes every item to bytes and writes them
 // to w.  Items that encode to nil or an empty slice are skipped.  Writes are
 // sequential, in stream order.
-func AddWriterSink[In any](p *Pipeline, name string, in Stream[In], w io.Writer, encode func(In) ([]byte, error), opts ...Option) {
-	AddSink(p, name, in, func(_ context.Context, v In) error {
+func (p *Pipeline) AddWriterSink[In any](name string, in Stream[In], w io.Writer, encode func(In) ([]byte, error), opts ...Option) {
+	p.AddSink(name, in, func(_ context.Context, v In) error {
 		b, err := encode(v)
 		if err != nil || len(b) == 0 {
 			return err
@@ -80,7 +80,7 @@ func AddWriterSink[In any](p *Pipeline, name string, in Stream[In], w io.Writer,
 
 // Merge combines several streams of the same type into one (fan-in).  The
 // relative order of items from different inputs is not defined.
-func Merge[T any](p *Pipeline, name string, ins ...Stream[T]) Stream[T] {
+func (p *Pipeline) Merge[T any](name string, ins ...Stream[T]) Stream[T] {
 	cfg := p.stageConfig(nil)
 	st := p.newStage(name)
 	chans := make([]<-chan T, len(ins))
@@ -120,7 +120,7 @@ func Merge[T any](p *Pipeline, name string, ins ...Stream[T]) Stream[T] {
 // Tee copies every item of in to n output streams (fan-out).  Items are
 // delivered to the outputs one after the other, so the slowest consumer sets
 // the pace.  Each output must be consumed.
-func Tee[T any](p *Pipeline, name string, in Stream[T], n int, opts ...Option) []Stream[T] {
+func (p *Pipeline) Tee[T any](name string, in Stream[T], n int, opts ...Option) []Stream[T] {
 	cfg := p.stageConfig(opts)
 	st := p.newStage(name)
 	src := consume(p, in, name)

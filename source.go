@@ -19,7 +19,7 @@ type SourceFunc[T any] func(ctx context.Context, emit func(T) error) error
 type sourceImpl[T any] func(ctx context.Context, emit func(T) error, skip func(item any, err error)) error
 
 // AddSource adds a source that runs fn.  Its output is the returned stream.
-func AddSource[T any](p *Pipeline, name string, fn SourceFunc[T], opts ...Option) Stream[T] {
+func (p *Pipeline) AddSource[T any](name string, fn SourceFunc[T], opts ...Option) Stream[T] {
 	cfg := p.stageConfig(opts)
 	return addSource(p, name, cfg, func(ctx context.Context, emit func(T) error, _ func(any, error)) error {
 		return fn(ctx, emit)
@@ -44,7 +44,7 @@ func addSource[T any](p *Pipeline, name string, cfg config, fn sourceImpl[T]) St
 			}
 		}
 		err := safely(func() error { return fn(p.srcCtx, emit, skip) })
-		p.sourceDone(st, &cfg, err)
+		p.stageDone(st, &cfg, err)
 		cfg.logger.Debug("source finished", "stage", name)
 	})
 	return s
@@ -61,7 +61,7 @@ func addSource[T any](p *Pipeline, name string, cfg config, fn sourceImpl[T]) St
 // (the pipeline drains and Wait returns the error).  Reads happen in a helper
 // goroutine, so Stop and aborts are not delayed by a blocked Read; the helper
 // exits when the Read returns.  To release it, close the reader.
-func AddReaderSource[T any](p *Pipeline, name string, r io.Reader, decode func([]byte) (T, error), opts ...Option) Stream[T] {
+func (p *Pipeline) AddReaderSource[T any](name string, r io.Reader, decode func([]byte) (T, error), opts ...Option) Stream[T] {
 	cfg := p.stageConfig(opts)
 	buf := make([]byte, cfg.readSize)
 	next := func() ([]byte, error) {
@@ -76,7 +76,7 @@ func AddReaderSource[T any](p *Pipeline, name string, r io.Reader, decode func([
 
 // AddScanSource is like AddReaderSource but splits the input into items with a
 // bufio.Scanner using split (nil means lines).  Empty tokens are items.
-func AddScanSource[T any](p *Pipeline, name string, r io.Reader, split bufio.SplitFunc, decode func([]byte) (T, error), opts ...Option) Stream[T] {
+func (p *Pipeline) AddScanSource[T any](name string, r io.Reader, split bufio.SplitFunc, decode func([]byte) (T, error), opts ...Option) Stream[T] {
 	cfg := p.stageConfig(opts)
 	sc := bufio.NewScanner(r)
 	if split != nil {

@@ -19,13 +19,13 @@ func Example() {
 	p := pipeline.New(pipeline.WithBufferSize(1), pipeline.WithReadSize(1))
 
 	// Source: reads from inbuf and converts each byte to an int.
-	chars := pipeline.AddReaderSource(p, "source", inbuf,
+	chars := p.AddReaderSource("source", inbuf,
 		func(in []byte) (int, error) { return int(in[0]), nil })
 	// Filter: only forwards upper and lower case letters.
-	letters := pipeline.AddFilter(p, "filter", chars,
+	letters := p.AddFilter("filter", chars,
 		func(n int) bool { return n >= 'A' && n <= 'z' })
 	// Sink: converts each int to a byte and writes it to outbuf.
-	pipeline.AddWriterSink(p, "sink", letters, outbuf,
+	p.AddWriterSink("sink", letters, outbuf,
 		func(n int) ([]byte, error) { return []byte{byte(n)}, nil })
 
 	if err := p.Start(context.Background()); err != nil {

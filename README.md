@@ -15,7 +15,8 @@ functions work with your own types and need no type assertions.
 - Wiring is validated at start: duplicate names, unconsumed streams, and
   streams consumed twice are reported as errors instead of deadlocking.
 
-Requires Go 1.24 or later.
+Requires Go 1.27 or later: the `Add...`, `Merge`, and `Tee` operations are
+generic methods of `*Pipeline`, which the language supports since Go 1.27.
 
 ```
 go get github.com/flxch/pipeline
@@ -60,26 +61,26 @@ func main() {
 
 	// Source: split the input into lines and parse each line.  Lines that do
 	// not parse are reported to the OnError hook and dropped.
-	numbers := pipeline.AddScanSource(p, "parse", strings.NewReader(input), bufio.ScanLines,
+	numbers := p.AddScanSource("parse", strings.NewReader(input), bufio.ScanLines,
 		func(line []byte) (int, error) { return strconv.Atoi(string(line)) })
 
 	// Stage: square the numbers on four workers.  WithOrdered keeps the
 	// results in input order.
-	squares := pipeline.AddMap(p, "square", numbers,
+	squares := p.AddMap("square", numbers,
 		func(_ context.Context, n int) (int, error) { return n * n, nil },
 		pipeline.WithWorkers(4), pipeline.WithOrdered())
 
 	// Stage: keep only the squares of odd numbers.
-	odd := pipeline.AddFilter(p, "odd", squares, func(n int) bool { return n%2 == 1 })
+	odd := p.AddFilter("odd", squares, func(n int) bool { return n%2 == 1 })
 
 	// Fan-out: send every item to both a printer and a counter.
-	copies := pipeline.Tee(p, "tee", odd, 2)
+	copies := p.Tee("tee", odd, 2)
 
-	pipeline.AddWriterSink(p, "print", copies[0], os.Stdout,
+	p.AddWriterSink("print", copies[0], os.Stdout,
 		func(n int) ([]byte, error) { return []byte(fmt.Sprintln(n)), nil })
 
 	sum := 0
-	pipeline.AddSink(p, "sum", copies[1],
+	p.AddSink("sum", copies[1],
 		func(_ context.Context, n int) error { sum += n; return nil })
 
 	// Start launches all stages; the source ends at the end of the input, so
@@ -127,16 +128,17 @@ until `Start(ctx)`, which validates the wiring and launches the goroutines.
 
 | Function | Purpose |
 |---|---|
-| `AddSource(p, name, fn)` | Source from a function that calls `emit` for each item |
-| `AddReaderSource(p, name, r, decode)` | Source that turns every `Read` of an `io.Reader` into one item |
-| `AddScanSource(p, name, r, split, decode)` | Source that splits a reader into tokens (lines, words, ...) |
-| `AddStage(p, name, in, fn)` | General stage: zero or more outputs per input |
-| `AddMap(p, name, in, fn)` | One output per input |
-| `AddFilter(p, name, in, keep)` | Forward only items for which `keep` is true |
-| `Merge(p, name, a, b, ...)` | Combine several streams into one |
-| `Tee(p, name, in, n)` | Copy a stream to `n` consumers |
-| `AddSink(p, name, in, fn)` | Consume items with a function |
-| `AddWriterSink(p, name, in, w, encode)` | Encode items and write them to an `io.Writer` |
+| `p.AddSource(name, fn)` | Source from a function that calls `emit` for each item |
+| `p.AddReaderSource(name, r, decode)` | Source that turns every `Read` of an `io.Reader` into one item |
+| `p.AddScanSource(name, r, split, decode)` | Source that splits a reader into tokens (lines, words, ...) |
+| `p.AddStage(name, in, fn)` | General stage: zero or more outputs per input |
+| `p.AddProcess(name, in, fn)` | Stage that owns its whole input stream (an `iter.Seq`): batching, windows, joins, wrapping channel-based algorithms |
+| `p.AddMap(name, in, fn)` | One output per input |
+| `p.AddFilter(name, in, keep)` | Forward only items for which `keep` is true |
+| `p.Merge(name, a, b, ...)` | Combine several streams into one |
+| `p.Tee(name, in, n)` | Copy a stream to `n` consumers |
+| `p.AddSink(name, in, fn)` | Consume items with a function |
+| `p.AddWriterSink(name, in, w, encode)` | Encode items and write them to an `io.Writer` |
 
 Stage names must be unique; they appear in logs, errors, and `Stats()`.
 
@@ -163,6 +165,38 @@ if err := p.Shutdown(shutdownCtx); err != nil {
 	log.Print(err)
 }
 ```
+
+### Process stages
+
+`AddStage` calls its function once per item, so it cannot keep an end-of-stream
+hook or wrap an algorithm that wants the whole stream.  `AddProcess` calls its
+function once with the input as an `iter.Seq` and an `emit` function.  After
+the loop over the input has ended, the function can still emit (to flush
+buffered state):
+
+```go
+batches := p.AddProcess("batch", items,
+	func(ctx context.Context, in iter.Seq[int], emit func([]int) error) error {
+		var cur []int
+		for v := range in {
+			if cur = append(cur, v); len(cur) == 3 {
+				if err := emit(cur); err != nil {
+					return err
+				}
+				cur = nil
+			}
+		}
+		if len(cur) > 0 {
+			return emit(cur) // flush at the end of the stream
+		}
+		return nil
+	})
+```
+
+Input that the function leaves unread is discarded after it returns, so
+upstream stages never block on a finished process.  An error or panic ends the
+stage and `Wait` returns it.  The `github.com/flxch/sliding/stage` package builds
+windowed aggregation on this.
 
 ### Errors
 
