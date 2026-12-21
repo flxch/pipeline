@@ -1,3 +1,9 @@
+// NOTE: Some functions cannot be methods of Pipeline because older versions of
+// Go do not support generic methods (generic methods were introduced in Go
+// 1.27).  This is the last version of the package that compiles with Go
+// versions prior to Go 1.27.  There are no plans to support it further.  The
+// new API of the pipeline package requires Go 1.27.
+
 // Package pipeline assembles concurrent processing pipelines from sources,
 // stages, and sinks that are connected by typed streams.
 //
