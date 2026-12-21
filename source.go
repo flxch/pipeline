@@ -44,7 +44,7 @@ func addSource[T any](p *Pipeline, name string, cfg config, fn sourceImpl[T]) St
 			}
 		}
 		err := safely(func() error { return fn(p.srcCtx, emit, skip) })
-		p.sourceDone(st, &cfg, err)
+		p.stageDone(st, &cfg, err)
 		cfg.logger.Debug("source finished", "stage", name)
 	})
 	return s

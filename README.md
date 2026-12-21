@@ -132,6 +132,7 @@ until `Start(ctx)`, which validates the wiring and launches the goroutines.
 | `p.AddReaderSource(name, r, decode)` | Source that turns every `Read` of an `io.Reader` into one item |
 | `p.AddScanSource(name, r, split, decode)` | Source that splits a reader into tokens (lines, words, ...) |
 | `p.AddStage(name, in, fn)` | General stage: zero or more outputs per input |
+| `p.AddProcess(name, in, fn)` | Stage that owns its whole input stream (an `iter.Seq`): batching, windows, joins, wrapping channel-based algorithms |
 | `p.AddMap(name, in, fn)` | One output per input |
 | `p.AddFilter(name, in, keep)` | Forward only items for which `keep` is true |
 | `p.Merge(name, a, b, ...)` | Combine several streams into one |
@@ -164,6 +165,38 @@ if err := p.Shutdown(shutdownCtx); err != nil {
 	log.Print(err)
 }
 ```
+
+### Process stages
+
+`AddStage` calls its function once per item, so it cannot keep an end-of-stream
+hook or wrap an algorithm that wants the whole stream.  `AddProcess` calls its
+function once with the input as an `iter.Seq` and an `emit` function.  After
+the loop over the input has ended, the function can still emit (to flush
+buffered state):
+
+```go
+batches := p.AddProcess("batch", items,
+	func(ctx context.Context, in iter.Seq[int], emit func([]int) error) error {
+		var cur []int
+		for v := range in {
+			if cur = append(cur, v); len(cur) == 3 {
+				if err := emit(cur); err != nil {
+					return err
+				}
+				cur = nil
+			}
+		}
+		if len(cur) > 0 {
+			return emit(cur) // flush at the end of the stream
+		}
+		return nil
+	})
+```
+
+Input that the function leaves unread is discarded after it returns, so
+upstream stages never block on a finished process.  An error or panic ends the
+stage and `Wait` returns it.  The `github.com/flxch/sliding/stage` package builds
+windowed aggregation on this.
 
 ### Errors
 

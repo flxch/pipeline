@@ -9,6 +9,9 @@
 //   - [Pipeline.AddSource], [Pipeline.AddReaderSource], and [Pipeline.AddScanSource] produce items.
 //   - [Pipeline.AddStage] transforms items; [Pipeline.AddMap] and [Pipeline.AddFilter] are shortcuts for
 //     the common cases.
+//   - [Pipeline.AddProcess] adds a stage that owns its whole input stream, for
+//     state that does not fit item-by-item processing (batching, windowing,
+//     joins) and for wrapping algorithms that work on channels.
 //   - [Pipeline.Merge] combines several streams into one, and [Pipeline.Tee] copies a stream to
 //     several consumers.
 //   - [Pipeline.AddSink] and [Pipeline.AddWriterSink] consume items.

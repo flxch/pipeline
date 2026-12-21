@@ -309,8 +309,9 @@ func (p *Pipeline) itemError(st *stage, cfg *config, item any, err error) {
 	}
 }
 
-// sourceDone evaluates the result of a source function.
-func (p *Pipeline) sourceDone(st *stage, cfg *config, err error) {
+// stageDone evaluates the result of a source or process function, which ends
+// its stage when it returns.
+func (p *Pipeline) stageDone(st *stage, cfg *config, err error) {
 	if err == nil || p.ctx.Err() != nil {
 		return // finished, or the pipeline is aborting anyway
 	}
@@ -318,7 +319,7 @@ func (p *Pipeline) sourceDone(st *stage, cfg *config, err error) {
 		return // graceful stop
 	}
 	p.itemError(st, cfg, nil, err)
-	p.record(&StageError{Stage: st.name, Err: err}) // a failed source always ends the run with an error
+	p.record(&StageError{Stage: st.name, Err: err}) // a failed stage always ends the run with an error
 }
 
 // safely calls fn and converts a panic to a *PanicError.

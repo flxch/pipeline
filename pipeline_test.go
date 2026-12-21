@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -353,5 +354,118 @@ func TestTeeAndMerge(t *testing.T) {
 		if (*got)[2*i] != i || (*got)[2*i+1] != i {
 			t.Fatalf("item %d not duplicated: %v", i, *got)
 		}
+	}
+}
+
+func TestProcessBatchFlush(t *testing.T) {
+	p := pipeline.New(pipeline.WithBufferSize(0))
+	src := p.AddSource("src", counter(10))
+	batches := p.AddProcess("batch", src, func(_ context.Context, in iter.Seq[int], emit func([]int) error) error {
+		var cur []int
+		for v := range in {
+			cur = append(cur, v)
+			if len(cur) == 3 {
+				if err := emit(cur); err != nil {
+					return err
+				}
+				cur = nil
+			}
+		}
+		if len(cur) > 0 { // end of stream: flush
+			return emit(cur)
+		}
+		return nil
+	})
+	got := collect(p, "sink", batches)
+	start(t, p)
+	if err := wait(t, p); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]int{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}, {9}}
+	if len(*got) != len(want) {
+		t.Fatalf("got %v, want %v", *got, want)
+	}
+	for i := range want {
+		if !slices.Equal((*got)[i], want[i]) {
+			t.Fatalf("got %v, want %v", *got, want)
+		}
+	}
+	for _, s := range p.Stats() {
+		if s.Name == "batch" && (s.In != 10 || s.Out != 4) {
+			t.Fatalf("unexpected stats %+v", s)
+		}
+	}
+}
+
+func TestProcessEarlyReturnDrainsInput(t *testing.T) {
+	p := pipeline.New(pipeline.WithBufferSize(0))
+	src := p.AddSource("src", counter(1000))
+	firstTwo := p.AddProcess("first2", src, func(_ context.Context, in iter.Seq[int], emit func(int) error) error {
+		n := 0
+		for v := range in {
+			if err := emit(v); err != nil {
+				return err
+			}
+			if n++; n == 2 {
+				return nil // leave the rest of the input unread
+			}
+		}
+		return nil
+	})
+	got := collect(p, "sink", firstTwo)
+	start(t, p)
+	if err := wait(t, p); err != nil { // would hang if the rest of the input were not drained
+		t.Fatal(err)
+	}
+	if !slices.Equal(*got, []int{0, 1}) {
+		t.Fatalf("got %v", *got)
+	}
+}
+
+func TestProcessErrorAndPanic(t *testing.T) {
+	boom := errors.New("boom")
+	for name, fn := range map[string]pipeline.ProcessFunc[int, int]{
+		"error": func(context.Context, iter.Seq[int], func(int) error) error { return boom },
+		"panic": func(context.Context, iter.Seq[int], func(int) error) error { panic("kaboom") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := pipeline.New(pipeline.WithBufferSize(0))
+			src := p.AddSource("src", counter(100))
+			collect(p, "sink", p.AddProcess("proc", src, fn))
+			start(t, p)
+			err := wait(t, p)
+			var se *pipeline.StageError
+			if !errors.As(err, &se) || se.Stage != "proc" {
+				t.Fatalf("Wait = %v, want StageError for proc", err)
+			}
+			var pe *pipeline.PanicError
+			if (name == "error" && !errors.Is(err, boom)) || (name == "panic" && !errors.As(err, &pe)) {
+				t.Fatalf("Wait = %v", err)
+			}
+		})
+	}
+}
+
+func TestProcessAbort(t *testing.T) {
+	var emitted atomic.Int64
+	p := pipeline.New()
+	src := p.AddSource("src", forever(&emitted))
+	id := p.AddProcess("id", src, func(_ context.Context, in iter.Seq[int], emit func(int) error) error {
+		for v := range in {
+			if err := emit(v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	p.AddSink("stuck", id, func(ctx context.Context, _ int) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	start(t, p)
+	time.Sleep(20 * time.Millisecond)
+	p.Abort()
+	if err := wait(t, p); !errors.Is(err, pipeline.ErrAborted) {
+		t.Fatalf("Wait = %v, want ErrAborted", err)
 	}
 }
