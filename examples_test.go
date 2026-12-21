@@ -1,52 +1,43 @@
 package pipeline_test
 
 import (
-    "bytes"
-    "fmt"
-    "github.com/flxch/pipeline"
+	"bytes"
+	"context"
+	"fmt"
+
+	"github.com/flxch/pipeline"
 )
 
+// This example sets up a pipeline with a filtering stage:
+// source -> filter -> sink.
+func Example() {
+	inbuf := bytes.NewBufferString("Hello, World!")
+	outbuf := bytes.NewBuffer(nil)
 
-// `ExampleP` setups a pipeline with a filtering stage: spout -> filter -> sink.
-func ExampleP() {
-    inbuf := bytes.NewBuffer([]byte("Hello, World!"))
-    outbuf := bytes.NewBuffer(nil)
+	// Channel size 1.  Since the read size is 1, the source reads byte by byte
+	// from inbuf.
+	p := pipeline.New(pipeline.WithBufferSize(1), pipeline.WithReadSize(1))
 
-    // Assemble pipeline.  No logging, channel size 1, do not pause when no
-    // input at spout.  Since InputSize is 1, the spout reads byte by byte from
-    // inbuf.
-    p := pipeline.New(nil, 1, 1, 0)
-    // Spout: Reads from inbuf and converts it to int.
-    inch := pipeline.AddSpout(p, "spout", inbuf,
-        func(in []byte) (int, error) { return int(in[0]), nil })
-    // Stage: Filters data (only forward upper and lower case letters to the
-    // next stage).  The stage's input channel is the output channel of the
-    // spout.
-    outch := pipeline.AddStage(p, "stage", inch,
-        func(n int, out chan<- int) error {
-            if n >= int('A') && n <= int('z') {
-                out <- n
-            }
-            return nil
-        })
-    // Sink: Converts data to []byte and writes it to outbuf.  The sink's input
-    // channel is the output channel of the filter stage.
-    pipeline.AddSink(p, "sink", outch, outbuf,
-        func(data int) ([]byte, error) { return[]byte{byte(data)}, nil })
+	// Source: reads from inbuf and converts each byte to an int.
+	chars := pipeline.AddReaderSource(p, "source", inbuf,
+		func(in []byte) (int, error) { return int(in[0]), nil })
+	// Filter: only forwards upper and lower case letters.
+	letters := pipeline.AddFilter(p, "filter", chars,
+		func(n int) bool { return n >= 'A' && n <= 'z' })
+	// Sink: converts each int to a byte and writes it to outbuf.
+	pipeline.AddWriterSink(p, "sink", letters, outbuf,
+		func(n int) ([]byte, error) { return []byte{byte(n)}, nil })
 
-    // Run pipeline.
-    p.Run()
-    // Wait until the input buffer is empty.
-    for inbuf.Len() > 0 { }
-    // Close pipeline.
-    if err := p.Close(); err != nil {
-        panic("failed to close pipeline")
-    }
+	if err := p.Start(context.Background()); err != nil {
+		panic(err)
+	}
+	// The source stops at EOF, so Wait returns once everything has drained.
+	if err := p.Wait(); err != nil {
+		panic(err)
+	}
 
-    // Print received data.
-    fmt.Printf("%s\n", outbuf.Bytes())
+	fmt.Printf("%s\n", outbuf.Bytes())
 
-    // Output:
-    // HelloWorld
+	// Output:
+	// HelloWorld
 }
-
