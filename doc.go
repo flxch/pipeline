@@ -6,12 +6,12 @@
 // A pipeline is built in two phases.  In the build phase, the Add functions
 // wire up the stages; nothing runs yet:
 //
-//   - [AddSource], [AddReaderSource], and [AddScanSource] produce items.
-//   - [AddStage] transforms items; [AddMap] and [AddFilter] are shortcuts for
+//   - [Pipeline.AddSource], [Pipeline.AddReaderSource], and [Pipeline.AddScanSource] produce items.
+//   - [Pipeline.AddStage] transforms items; [Pipeline.AddMap] and [Pipeline.AddFilter] are shortcuts for
 //     the common cases.
-//   - [Merge] combines several streams into one, and [Tee] copies a stream to
+//   - [Pipeline.Merge] combines several streams into one, and [Pipeline.Tee] copies a stream to
 //     several consumers.
-//   - [AddSink] and [AddWriterSink] consume items.
+//   - [Pipeline.AddSink] and [Pipeline.AddWriterSink] consume items.
 //
 // Each Add function returns a [Stream], which is passed as input to the next
 // stage.  Every stream must be consumed by exactly one stage.
@@ -74,9 +74,9 @@
 // # Readers
 //
 // An [io.Reader] is a byte stream without message boundaries.
-// [AddReaderSource] turns every Read into one item, which is only meaningful
+// [Pipeline.AddReaderSource] turns every Read into one item, which is only meaningful
 // for readers that deliver whole messages per Read (or with a read size of
-// one).  Use [AddScanSource] to split text into lines or other tokens.
+// one).  Use [Pipeline.AddScanSource] to split text into lines or other tokens.
 //
 // Reads happen in a helper goroutine, so a blocked Read does not delay Stop,
 // Abort, or Shutdown.  The helper exits when the Read returns; closing the

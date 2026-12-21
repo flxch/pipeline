@@ -63,7 +63,7 @@ func forever(emitted *atomic.Int64) pipeline.SourceFunc[int] {
 // collect adds a sink that stores all items.  Read the result after Wait.
 func collect[T any](p *pipeline.Pipeline, name string, in pipeline.Stream[T]) *[]T {
 	var got []T
-	pipeline.AddSink(p, name, in, func(_ context.Context, v T) error {
+	p.AddSink(name, in, func(_ context.Context, v T) error {
 		got = append(got, v)
 		return nil
 	})
@@ -74,8 +74,8 @@ func identity(_ context.Context, n int) (int, error) { return n, nil }
 
 func TestOrderedWorkers(t *testing.T) {
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", counter(200))
-	sq := pipeline.AddMap(p, "sq", src, func(_ context.Context, n int) (int, error) {
+	src := p.AddSource("src", counter(200))
+	sq := p.AddMap("sq", src, func(_ context.Context, n int) (int, error) {
 		time.Sleep(time.Duration(rand.IntN(3)) * time.Millisecond)
 		return n * n, nil
 	}, pipeline.WithWorkers(8), pipeline.WithOrdered())
@@ -96,8 +96,8 @@ func TestOrderedWorkers(t *testing.T) {
 
 func TestUnorderedWorkers(t *testing.T) {
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", counter(200))
-	m := pipeline.AddMap(p, "map", src, identity, pipeline.WithWorkers(8))
+	src := p.AddSource("src", counter(200))
+	m := p.AddMap("map", src, identity, pipeline.WithWorkers(8))
 	got := collect(p, "sink", m)
 	start(t, p)
 	if err := wait(t, p); err != nil {
@@ -113,8 +113,8 @@ func TestFailFast(t *testing.T) {
 	boom := errors.New("boom")
 	var emitted atomic.Int64
 	p := pipeline.New(pipeline.WithErrorPolicy(pipeline.FailFast))
-	src := pipeline.AddSource(p, "src", forever(&emitted))
-	m := pipeline.AddMap(p, "map", src, func(_ context.Context, n int) (int, error) {
+	src := p.AddSource("src", forever(&emitted))
+	m := p.AddMap("map", src, func(_ context.Context, n int) (int, error) {
 		if n == 5 {
 			return 0, boom
 		}
@@ -135,8 +135,8 @@ func TestFailFast(t *testing.T) {
 func TestSkipItem(t *testing.T) {
 	var hook atomic.Int64
 	p := pipeline.New(pipeline.WithOnError(func(ev pipeline.ErrorEvent) { hook.Add(1) }))
-	src := pipeline.AddSource(p, "src", counter(10))
-	m := pipeline.AddMap(p, "map", src, func(_ context.Context, n int) (int, error) {
+	src := p.AddSource("src", counter(10))
+	m := p.AddMap("map", src, func(_ context.Context, n int) (int, error) {
 		if n%2 == 1 {
 			return 0, errors.New("odd")
 		}
@@ -165,8 +165,8 @@ func TestPanicRecovered(t *testing.T) {
 			panics.Add(1)
 		}
 	}))
-	src := pipeline.AddSource(p, "src", counter(5))
-	m := pipeline.AddMap(p, "map", src, func(_ context.Context, n int) (int, error) {
+	src := p.AddSource("src", counter(5))
+	m := p.AddMap("map", src, func(_ context.Context, n int) (int, error) {
 		if n == 2 {
 			panic("bad item")
 		}
@@ -185,8 +185,8 @@ func TestPanicRecovered(t *testing.T) {
 func TestGracefulStopDrains(t *testing.T) {
 	var emitted atomic.Int64
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", forever(&emitted))
-	m := pipeline.AddMap(p, "map", src, identity, pipeline.WithWorkers(4), pipeline.WithOrdered())
+	src := p.AddSource("src", forever(&emitted))
+	m := p.AddMap("map", src, identity, pipeline.WithWorkers(4), pipeline.WithOrdered())
 	got := collect(p, "sink", m)
 	start(t, p)
 	time.Sleep(20 * time.Millisecond)
@@ -202,9 +202,9 @@ func TestGracefulStopDrains(t *testing.T) {
 func TestShutdownTimeoutAborts(t *testing.T) {
 	var emitted atomic.Int64
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", forever(&emitted))
+	src := p.AddSource("src", forever(&emitted))
 	got := make(chan struct{}, 1)
-	pipeline.AddSink(p, "stuck", src, func(ctx context.Context, _ int) error {
+	p.AddSink("stuck", src, func(ctx context.Context, _ int) error {
 		select {
 		case got <- struct{}{}:
 		default:
@@ -229,7 +229,7 @@ func TestShutdownTimeoutAborts(t *testing.T) {
 func TestAbort(t *testing.T) {
 	var emitted atomic.Int64
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", forever(&emitted))
+	src := p.AddSource("src", forever(&emitted))
 	collect(p, "sink", src)
 	start(t, p)
 	p.Abort()
@@ -241,7 +241,7 @@ func TestAbort(t *testing.T) {
 func TestParentContextCancel(t *testing.T) {
 	var emitted atomic.Int64
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", forever(&emitted))
+	src := p.AddSource("src", forever(&emitted))
 	collect(p, "sink", src)
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := p.Start(ctx); err != nil {
@@ -257,7 +257,7 @@ func TestBlockedReaderDoesNotBlockStop(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pw.Close() // releases the helper goroutine
 	p := pipeline.New()
-	src := pipeline.AddReaderSource(p, "reader", pr, func(b []byte) (string, error) { return string(b), nil })
+	src := p.AddReaderSource("reader", pr, func(b []byte) (string, error) { return string(b), nil })
 	collect(p, "sink", src)
 	start(t, p)
 	p.Stop()
@@ -271,7 +271,7 @@ func TestReaderErrorIsReported(t *testing.T) {
 	pr, pw := io.Pipe()
 	pw.CloseWithError(boom)
 	p := pipeline.New()
-	src := pipeline.AddReaderSource(p, "reader", pr, func(b []byte) (string, error) { return string(b), nil })
+	src := p.AddReaderSource("reader", pr, func(b []byte) (string, error) { return string(b), nil })
 	collect(p, "sink", src)
 	start(t, p)
 	if err := wait(t, p); !errors.Is(err, boom) {
@@ -281,7 +281,7 @@ func TestReaderErrorIsReported(t *testing.T) {
 
 func TestScanSource(t *testing.T) {
 	p := pipeline.New()
-	src := pipeline.AddScanSource(p, "lines", strings.NewReader("a\n\nb\nc"), bufio.ScanLines,
+	src := p.AddScanSource("lines", strings.NewReader("a\n\nb\nc"), bufio.ScanLines,
 		func(b []byte) (string, error) { return string(b), nil })
 	got := collect(p, "sink", src)
 	start(t, p)
@@ -296,15 +296,15 @@ func TestScanSource(t *testing.T) {
 func TestValidation(t *testing.T) {
 	t.Run("unconsumed", func(t *testing.T) {
 		p := pipeline.New()
-		pipeline.AddSource(p, "src", counter(1))
+		p.AddSource("src", counter(1))
 		if err := p.Start(context.Background()); !errors.Is(err, pipeline.ErrUnconsumed) {
 			t.Fatalf("Start = %v", err)
 		}
 	})
 	t.Run("duplicate name", func(t *testing.T) {
 		p := pipeline.New()
-		a := pipeline.AddSource(p, "x", counter(1))
-		b := pipeline.AddSource(p, "x", counter(1))
+		a := p.AddSource("x", counter(1))
+		b := p.AddSource("x", counter(1))
 		collect(p, "s1", a)
 		collect(p, "s2", b)
 		if err := p.Start(context.Background()); !errors.Is(err, pipeline.ErrDuplicateName) {
@@ -313,7 +313,7 @@ func TestValidation(t *testing.T) {
 	})
 	t.Run("stream reused", func(t *testing.T) {
 		p := pipeline.New()
-		a := pipeline.AddSource(p, "src", counter(1))
+		a := p.AddSource("src", counter(1))
 		collect(p, "s1", a)
 		collect(p, "s2", a)
 		if err := p.Start(context.Background()); !errors.Is(err, pipeline.ErrStreamReused) {
@@ -325,7 +325,7 @@ func TestValidation(t *testing.T) {
 		if err := p.Wait(); !errors.Is(err, pipeline.ErrNotStarted) {
 			t.Fatalf("Wait = %v", err)
 		}
-		collect(p, "sink", pipeline.AddSource(p, "src", counter(1)))
+		collect(p, "sink", p.AddSource("src", counter(1)))
 		start(t, p)
 		if err := p.Start(context.Background()); !errors.Is(err, pipeline.ErrStarted) {
 			t.Fatalf("second Start = %v", err)
@@ -336,11 +336,11 @@ func TestValidation(t *testing.T) {
 
 func TestTeeAndMerge(t *testing.T) {
 	p := pipeline.New()
-	src := pipeline.AddSource(p, "src", counter(50))
-	outs := pipeline.Tee(p, "tee", src, 2)
-	a := pipeline.AddMap(p, "a", outs[0], identity)
-	b := pipeline.AddMap(p, "b", outs[1], identity)
-	got := collect(p, "sink", pipeline.Merge(p, "merge", a, b))
+	src := p.AddSource("src", counter(50))
+	outs := p.Tee("tee", src, 2)
+	a := p.AddMap("a", outs[0], identity)
+	b := p.AddMap("b", outs[1], identity)
+	got := collect(p, "sink", p.Merge("merge", a, b))
 	start(t, p)
 	if err := wait(t, p); err != nil {
 		t.Fatal(err)
