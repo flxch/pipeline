@@ -1,74 +1,222 @@
 # pipeline
 
-Simple Go package for implementing pipelines.  The pipeline stages
-must be arranged as a finite directed acyclic graph with spouts as
-entry points and sinks as exit points.  It is not checked whether the
-pipeline stages are acyclic.
+Package `github.com/flxch/pipeline` assembles concurrent processing pipelines
+in Go from **sources**, **stages**, and **sinks** that are connected by typed
+streams.  It is built on goroutines and channels and uses generics, so stage
+functions work with your own types and need no type assertions.
 
-Spouts read input via io.Reader and sinks write output via io.Writer.
-Pipeline stages, including spouts and sinks, run concurrently as
-goroutines.  A stage receives data over an input channel, transforms
-it and/or updates its state, and sends data over an output channel to
-the next pipeline stage.
+- Typed `Source -> Stage -> ... -> Sink` pipelines, including fan-out (`Tee`)
+  and fan-in (`Merge`).
+- Worker pools per stage, with optional order-preserving output.
+- Graceful shutdown that drains in-flight items, and immediate abort via
+  `context.Context`.
+- Configurable error handling (skip failed items or fail fast), panic
+  recovery, and per-stage counters.
+- Wiring is validated at start: duplicate names, unconsumed streams, and
+  streams consumed twice are reported as errors instead of deadlocking.
+
+Requires Go 1.24 or later.
+
+```
+go get github.com/flxch/pipeline
+```
 
 ## Example
 
-```Go
+The program below parses numbers from text, squares them on four workers (in
+input order), keeps the odd squares, and sends each to a printer and a
+summing sink.  Input that does not parse is reported and dropped.
+
+```go
 package main
 
-import "bytes"
-import "fmt"
-import "github.com/flxch/pipeline"
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+
+	"github.com/flxch/pipeline"
+)
 
 func main() {
-    inbuf := bytes.NewBuffer([]byte("Hello, World!"))
-    outbuf := bytes.NewBuffer(nil)
+	input := "3\n8\nfour\n15\n42\n-7\n23\n"
 
-    // Assemble pipeline.  No logging, channel size 1, do not pause when no
-    // input at spout.  Since InputSize is 1, the spout reads byte by byte from
-    // inbuf.
-    p := pipeline,New(nil, 1, 1, 0)
-    // Spout: Reads from inbuf and converts it to int.
-    inch := pipeline.AddSpout(p, "spout", inbuf,
-        func(in []byte) (int, error) { return int(in[0]), nil })
-    // Stage: Filters data (only forward upper and lower case letters to the
-    // next stage).  The stage's input channel is the output channel of the
-    // spout.
-    outch := pipeline.AddStage(p, "stage", inch,
-        func(n int, out chan<- int) error {
-            if n >= int('A') && n <= int('z') {
-                out <- n
-            }
-            return nil
-        })
-    // Sink: Converts data to []byte and writes it to outbuf.  The sink's input
-    // channel is the output channel of the filter stage.
-    pipeline.AddSink(p, "sink", outch, outbuf,
-        func(data int) ([]byte, error) { return []byte{byte(data)}, nil })
+	// Cancelling ctx (Ctrl-C) aborts the pipeline.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 
-    // Run pipeline.
-    p.Run()
-    // Wait until the input buffer is empty.
-    for inbuf.Len() > 0 { }
-    // Close pipeline.
-    if err := p.Close(); err != nil {
-        panic("failed to close pipeline")
-    }
+	// Defaults for all stages; each stage can override them.
+	p := pipeline.New(
+		pipeline.WithBufferSize(8),
+		pipeline.WithOnError(func(ev pipeline.ErrorEvent) {
+			log.Printf("dropped item at %q: %v", ev.Stage, ev.Err)
+		}),
+	)
 
-    // Print received data.
-    fmt.Printf("%s\n", outbuf.Bytes())
+	// Source: split the input into lines and parse each line.  Lines that do
+	// not parse are reported to the OnError hook and dropped.
+	numbers := pipeline.AddScanSource(p, "parse", strings.NewReader(input), bufio.ScanLines,
+		func(line []byte) (int, error) { return strconv.Atoi(string(line)) })
+
+	// Stage: square the numbers on four workers.  WithOrdered keeps the
+	// results in input order.
+	squares := pipeline.AddMap(p, "square", numbers,
+		func(_ context.Context, n int) (int, error) { return n * n, nil },
+		pipeline.WithWorkers(4), pipeline.WithOrdered())
+
+	// Stage: keep only the squares of odd numbers.
+	odd := pipeline.AddFilter(p, "odd", squares, func(n int) bool { return n%2 == 1 })
+
+	// Fan-out: send every item to both a printer and a counter.
+	copies := pipeline.Tee(p, "tee", odd, 2)
+
+	pipeline.AddWriterSink(p, "print", copies[0], os.Stdout,
+		func(n int) ([]byte, error) { return []byte(fmt.Sprintln(n)), nil })
+
+	sum := 0
+	pipeline.AddSink(p, "sum", copies[1],
+		func(_ context.Context, n int) error { sum += n; return nil })
+
+	// Start launches all stages; the source ends at the end of the input, so
+	// Wait returns when everything has drained.
+	if err := p.Start(ctx); err != nil {
+		log.Fatal(err)
+	}
+	if err := p.Wait(); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("sum:", sum)
+
+	for _, s := range p.Stats() {
+		fmt.Printf("%-7s in=%d out=%d errors=%d\n", s.Name, s.In, s.Out, s.Errors)
+	}
+
 }
 ```
 
-## Notes
+Output (the log line goes to stderr and may appear in a different position):
 
-The package is under development.  Its API might change.  Feedback is
-welcomed.
+```
+2026/12/21 20:20:55 dropped item at "parse": strconv.Atoi: parsing "four": invalid syntax
+9
+225
+49
+529
+sum: 812
+parse   in=0 out=6 errors=1
+square  in=6 out=6 errors=0
+odd     in=6 out=4 errors=0
+tee     in=4 out=4 errors=0
+print   in=4 out=0 errors=0
+sum     in=4 out=0 errors=0
+```
 
-## Alternative Pipeline Packages
+## Concepts
 
-Incomplete list of pipeline packages:
+### Building and starting
 
-* https://github.com/deliveryhero/pipeline
-* ...
+A pipeline is built in two phases.  The `Add...` functions wire up the stages
+and return a `Stream`, which is the input of the next stage.  Nothing runs
+until `Start(ctx)`, which validates the wiring and launches the goroutines.
+`Wait()` blocks until the pipeline has finished.
 
+| Function | Purpose |
+|---|---|
+| `AddSource(p, name, fn)` | Source from a function that calls `emit` for each item |
+| `AddReaderSource(p, name, r, decode)` | Source that turns every `Read` of an `io.Reader` into one item |
+| `AddScanSource(p, name, r, split, decode)` | Source that splits a reader into tokens (lines, words, ...) |
+| `AddStage(p, name, in, fn)` | General stage: zero or more outputs per input |
+| `AddMap(p, name, in, fn)` | One output per input |
+| `AddFilter(p, name, in, keep)` | Forward only items for which `keep` is true |
+| `Merge(p, name, a, b, ...)` | Combine several streams into one |
+| `Tee(p, name, in, n)` | Copy a stream to `n` consumers |
+| `AddSink(p, name, in, fn)` | Consume items with a function |
+| `AddWriterSink(p, name, in, w, encode)` | Encode items and write them to an `io.Writer` |
+
+Stage names must be unique; they appear in logs, errors, and `Stats()`.
+
+### Ending a pipeline
+
+| Operation | Effect |
+|---|---|
+| End of input (all sources return, e.g. EOF) | **Drain**: everything in flight is processed, then `Wait` returns `nil` |
+| `Stop()` | **Drain** on demand: sources stop, everything in flight is processed |
+| `Shutdown(ctx)` | `Stop`, then wait; **abort** if `ctx` expires first |
+| `Abort()`, cancelling the context given to `Start`, or a failure under `FailFast` | **Abort**: stages stop at once, items in flight are dropped |
+
+The context passed to stage functions is cancelled on abort.  Source functions
+see their context cancelled by `Stop` as well.  Functions that block should
+respect their context; otherwise an abort waits for them.
+
+```go
+// A pipeline that never ends on its own: drain on a signal, but give up
+// after five seconds.
+<-sigCtx.Done()
+shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+if err := p.Shutdown(shutdownCtx); err != nil {
+	log.Print(err)
+}
+```
+
+### Errors
+
+An error returned by a stage function, or a panic (recovered and reported as a
+`*PanicError`), fails only the current item.
+
+- `SkipItem` (default): log, count, call the `WithOnError` hook, drop the item.
+- `FailFast`: abort the pipeline; `Wait` returns the error wrapped in a
+  `*StageError` that names the stage (`errors.Is` and `errors.As` work).
+
+An error returned by a source ends that source; the rest of the pipeline
+drains and `Wait` returns the error.  `Start` returns `ErrDuplicateName`,
+`ErrUnconsumed`, or `ErrStreamReused` (joined, if several apply) for wiring
+mistakes.
+
+### Options
+
+Options are passed to `New` to set defaults for all stages, and to an `Add`
+function to override them for one stage.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `WithLogger(l)` | `*slog.Logger`; records carry a `stage` attribute | discard |
+| `WithBufferSize(n)` | Capacity of a stage's output channel | 16 |
+| `WithWorkers(n)` | Goroutines processing items of a stage | 1 |
+| `WithOrdered()` | With several workers, emit results in input order | off |
+| `WithErrorPolicy(p)` | `SkipItem` or `FailFast` | `SkipItem` |
+| `WithOnError(fn)` | Hook called for every failed item | none |
+| `WithIdleWait(d)` | Wait after a read returned neither data nor error | 5ms |
+| `WithReadSize(n)` | Read buffer size of `AddReaderSource` | 4096 |
+
+### Readers
+
+An `io.Reader` is a byte stream without message boundaries.  `AddReaderSource`
+turns every `Read` into one item, which only makes sense for readers that
+deliver whole messages per `Read` (or with `WithReadSize(1)`).  Use
+`AddScanSource` for text.  `decode` receives a private copy of the bytes and
+may keep it.
+
+Reads happen in a helper goroutine, so a blocked `Read` does not delay `Stop`,
+`Abort`, or `Shutdown`.  The helper exits when the `Read` returns; close the
+reader to release it.  The pipeline never closes your readers or writers.
+
+### Parallel stages
+
+`WithWorkers(n)` processes items on `n` goroutines.  Without `WithOrdered`, the
+output order is undefined.  With it, results are emitted in input order, but a
+slow item delays the items behind it.  Writer sinks are always sequential.
+
+## Testing
+
+```
+go test -race ./...
+```
+
+Run tests with the race detector; a stage function that shares state between
+workers must synchronize it.

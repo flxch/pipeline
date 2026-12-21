@@ -1,25 +1,3 @@
-// Package pipeline assembles concurrent processing pipelines from sources,
-// stages, and sinks that are connected by typed streams (channels).
-//
-// A pipeline is built in two phases.  In the build phase, AddSource, AddStage
-// (and helpers such as AddMap and AddFilter), Merge, Tee, and AddSink wire up
-// the stages; nothing runs yet.  Start validates the wiring and launches all
-// goroutines.  Wait blocks until the pipeline has finished.
-//
-// A pipeline ends in one of three ways:
-//
-//   - Drain: all sources finish (for example, a reader reaches EOF) or
-//     Stop is called.  Sources stop producing, the end of the data
-//     propagates downstream by closing channels, and every item already in
-//     the pipeline is processed.  No data is lost.
-//   - Abort: the context passed to Start is cancelled, Abort is called, or
-//     (with FailFast) an item fails.  All stages stop as soon as possible and
-//     items in flight are dropped.
-//   - Shutdown combines both: it drains, but aborts if a deadline expires.
-//
-// The context passed to stage functions is cancelled on abort only, so a
-// function that respects it never delays an abort.  Sources additionally see
-// their context cancelled by Stop.
 package pipeline
 
 import (
