@@ -132,10 +132,10 @@ until `Start(ctx)`, which validates the wiring and launches the goroutines.
 | `p.AddReaderSource(name, r, decode)` | Source that turns every `Read` of an `io.Reader` into one item |
 | `p.AddScanSource(name, r, split, decode)` | Source that splits a reader into tokens (lines, words, ...) |
 | `p.AddStage(name, in, fn)` | General stage: zero or more outputs per input |
-| `p.AddProcess(name, in, fn)` | Stage that owns its whole input stream (an `iter.Seq`): batching, windows, joins, wrapping channel-based algorithms |
+| `p.AddProcess(name, in, fn)` | Stage that owns its whole input stream (a channel): batching, windows, joins, timers, wrapping algorithms |
 | `p.AddMap(name, in, fn)` | One output per input |
 | `p.AddFilter(name, in, keep)` | Forward only items for which `keep` is true |
-| `p.Merge(name, a, b, ...)` | Combine several streams into one |
+| `p.Merge(name, []Stream[T]{a, b, ...}, opts...)` | Combine several streams into one |
 | `p.Tee(name, in, n)` | Copy a stream to `n` consumers |
 | `p.AddSink(name, in, fn)` | Consume items with a function |
 | `p.AddWriterSink(name, in, w, encode)` | Encode items and write them to an `io.Writer` |
@@ -166,19 +166,38 @@ if err := p.Shutdown(shutdownCtx); err != nil {
 }
 ```
 
+### Ticks and watermark merging
+
+`WithTick(interval, fn)` makes a source or stage call `fn() (Out, bool)` every
+interval and emit the item if `fn` returns `true` (`false` skips the tick).
+`WithIdleTick` does the same only when no item has arrived for the interval.
+Typical uses are heartbeat or watermark messages that let downstream windows
+close while the input is quiet, keep-alive messages, and periodic summaries.
+For sinks, `WithSinkTick(interval, fn func() error)` and `WithSinkIdleTick`
+call `fn`, for example to flush a writer.  A stage calls `fn` in the goroutine
+that processes its items; a source has a separate ticker goroutine.  A tick is
+per stage (not a pipeline default), needs a single worker, and stops when the
+input is closed, on abort and, for sources, on `Stop`.  `Start` reports a tick
+function whose type does not match the stage (`ErrOptionType`).
+
+`WithMergeMin(mark, build, compare)` makes `Merge` replace the watermarks of its
+inputs by their minimum: ordinary items pass at once, and a watermark is sent
+when the minimum of the latest watermarks of the open inputs advances.  Merged
+items are interleaved, so restore the order in a following stage if it matters.
+
 ### Process stages
 
 `AddStage` calls its function once per item, so it cannot keep an end-of-stream
 hook or wrap an algorithm that wants the whole stream.  `AddProcess` calls its
-function once with the input as an `iter.Seq` and an `emit` function.  After
-the loop over the input has ended, the function can still emit (to flush
-buffered state):
+function once with the input channel and an `emit` function.  After the input
+has ended, the function can still emit (to flush buffered state).  `Seq` turns
+the channel into an iterator for the common case of a plain loop:
 
 ```go
 batches := p.AddProcess("batch", items,
-	func(ctx context.Context, in iter.Seq[int], emit func([]int) error) error {
+	func(ctx context.Context, in <-chan int, emit func([]int) error) error {
 		var cur []int
-		for v := range in {
+		for v := range pipeline.Seq(ctx, in) {
 			if cur = append(cur, v); len(cur) == 3 {
 				if err := emit(cur); err != nil {
 					return err
@@ -192,6 +211,14 @@ batches := p.AddProcess("batch", items,
 		return nil
 	})
 ```
+
+Because the function owns the channel, it can wait for the input together with
+a timer in one `select` (for example, to flush a partial batch when the input is
+idle).  Such a function must also wait for `ctx.Done()`, detect that the channel
+is closed, and read the channel from one goroutine only; the documentation of
+`ProcessFunc` has the details and a fast-path pattern.  The pipeline cannot
+count items read from the raw channel, so `Stats` counts only the outputs of a
+process stage.
 
 Input that the function leaves unread is discarded after it returns, so
 upstream stages never block on a finished process.  An error or panic ends the

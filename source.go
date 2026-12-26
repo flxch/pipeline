@@ -28,6 +28,7 @@ func (p *Pipeline) AddSource[T any](name string, fn SourceFunc[T], opts ...Optio
 
 func addSource[T any](p *Pipeline, name string, cfg config, fn sourceImpl[T]) Stream[T] {
 	st := p.newStage(name)
+	tick := resolveTick[T](p, name, &cfg, false)
 	out, s := newStream[T](p, name, cfg.bufferSize)
 	p.register(func() {
 		defer close(out)
@@ -43,7 +44,13 @@ func addSource[T any](p *Pipeline, name string, cfg config, fn sourceImpl[T]) St
 				p.itemError(st, &cfg, item, err)
 			}
 		}
-		err := safely(func() error { return fn(p.srcCtx, emit, skip) })
+		stopTick := func() {}
+		userEmit := emit
+		if tick != nil {
+			userEmit, stopTick = sourceTick(p, st, &cfg, tick, emit)
+		}
+		err := safely(func() error { return fn(p.srcCtx, userEmit, skip) })
+		stopTick() // before the output is closed
 		p.stageDone(st, &cfg, err)
 		cfg.logger.Debug("source finished", "stage", name)
 	})

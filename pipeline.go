@@ -17,6 +17,7 @@ var (
 	ErrUnconsumed    = errors.New("pipeline: stream is never consumed")
 	ErrStreamReused  = errors.New("pipeline: stream is consumed more than once")
 	ErrInvalidStream = errors.New("pipeline: invalid (zero) stream")
+	ErrOptionType    = errors.New("pipeline: option does not match the type of the stage")
 
 	errStopped  = errors.New("pipeline: stopped")
 	errNoOutput = errors.New("pipeline: stage has no output")
@@ -99,11 +100,17 @@ func New(opts ...Option) *Pipeline {
 		o(&cfg)
 	}
 	cfg.normalize()
-	return &Pipeline{
+	p := &Pipeline{
 		cfg:   cfg,
 		names: make(map[string]struct{}),
 		done:  make(chan struct{}),
 	}
+	if cfg.tick != nil {
+		// A tick is specific to the output type of a stage, so it cannot be a default.
+		p.buildErrs = append(p.buildErrs, fmt.Errorf("pipeline: a tick option is per stage and cannot be a pipeline default: %w", ErrOptionType))
+		p.cfg.tick = nil
+	}
+	return p
 }
 
 func (p *Pipeline) stageConfig(opts []Option) config {
@@ -130,6 +137,19 @@ func (p *Pipeline) newStage(name string) *stage {
 	st := &stage{name: name}
 	p.stages = append(p.stages, st)
 	return st
+}
+
+// AddBuildError records an error found while building the pipeline.  Start
+// returns it, joined with the other build errors.  Packages that add their own
+// stages on top of the pipeline use it to report an invalid configuration at
+// Start instead of failing at run time.  It panics if the pipeline has started.
+func (p *Pipeline) AddBuildError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.started {
+		panic(ErrStarted)
+	}
+	p.buildErrs = append(p.buildErrs, err)
 }
 
 func (p *Pipeline) register(run func()) {

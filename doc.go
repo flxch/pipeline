@@ -16,6 +16,13 @@
 //     several consumers.
 //   - [Pipeline.AddSink] and [Pipeline.AddWriterSink] consume items.
 //
+// Sources, stages and sinks can have a tick: [WithTick] and [WithIdleTick] make a
+// source or stage emit an item periodically or when idle (for example a
+// heartbeat or watermark), and [WithSinkTick] and [WithSinkIdleTick] call a
+// function on a sink (for example to flush).  [WithMergeMin] makes [Pipeline.Merge]
+// forward watermarks as the minimum over its inputs.  Options whose types depend
+// on the stage are checked by Start and report [ErrOptionType] on a mismatch.
+//
 // Each Add function returns a [Stream], which is passed as input to the next
 // stage.  Every stream must be consumed by exactly one stage.
 //

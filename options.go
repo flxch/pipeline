@@ -36,6 +36,8 @@ type config struct {
 	onError    func(ErrorEvent)
 	idleWait   time.Duration
 	readSize   int
+	tick       *tickSpec
+	mergeMin   any // mergeMinSpec[T]
 }
 
 var discardLogger = slog.New(slog.DiscardHandler)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 )
 
 // A StageFunc processes one input item and emits zero or more output items by
@@ -20,9 +21,10 @@ func (p *Pipeline) AddStage[In, Out any](name string, in Stream[In], fn StageFun
 	cfg := p.stageConfig(opts)
 	st := p.newStage(name)
 	src := consume(p, in, name)
+	tick := resolveTick[Out](p, name, &cfg, false)
 	out, s := newStream[Out](p, name, cfg.bufferSize)
 	p.register(func() {
-		runProcessor(p, st, cfg, src, out, fn)
+		runProcessor(p, st, cfg, src, out, fn, tick)
 		cfg.logger.Debug("stage finished", "stage", name)
 	})
 	return s
@@ -56,10 +58,11 @@ func (p *Pipeline) AddSink[In any](name string, in Stream[In], fn func(ctx conte
 	cfg := p.stageConfig(opts)
 	st := p.newStage(name)
 	src := consume(p, in, name)
+	tick := resolveTick[struct{}](p, name, &cfg, true)
 	p.register(func() {
 		runProcessor(p, st, cfg, src, nil, func(ctx context.Context, v In, _ func(struct{}) error) error {
 			return fn(ctx, v)
-		})
+		}, tick)
 		cfg.logger.Debug("sink finished", "stage", name)
 	})
 }
@@ -79,9 +82,13 @@ func (p *Pipeline) AddWriterSink[In any](name string, in Stream[In], w io.Writer
 }
 
 // Merge combines several streams of the same type into one (fan-in).  The
-// relative order of items from different inputs is not defined.
-func (p *Pipeline) Merge[T any](name string, ins ...Stream[T]) Stream[T] {
-	cfg := p.stageConfig(nil)
+// relative order of items from different inputs is not defined.  Like the
+// other stages, Merge takes options that override the pipeline's defaults (for
+// example, the buffer size of its output).
+func (p *Pipeline) Merge[T any](name string, ins []Stream[T], opts ...Option) Stream[T] {
+	cfg := p.stageConfig(opts)
+	rejectTick(p, name, &cfg, "Merge")
+	mm := resolveMergeMin[T](p, name, &cfg, len(ins))
 	st := p.newStage(name)
 	chans := make([]<-chan T, len(ins))
 	for i, in := range ins {
@@ -90,11 +97,21 @@ func (p *Pipeline) Merge[T any](name string, ins ...Stream[T]) Stream[T] {
 	out, s := newStream[T](p, name, cfg.bufferSize)
 	p.register(func() {
 		defer close(out)
+		forward := func(v T) error {
+			if err := send(p.ctx, out, v); err != nil {
+				return err
+			}
+			st.out.Add(1)
+			return nil
+		}
 		var wg sync.WaitGroup
-		for _, c := range chans {
+		for i, c := range chans {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				if mm != nil {
+					defer func() { mm.closed(i, forward) }() // an error means the pipeline is aborting
+				}
 				for {
 					select {
 					case v, ok := <-c:
@@ -102,10 +119,15 @@ func (p *Pipeline) Merge[T any](name string, ins ...Stream[T]) Stream[T] {
 							return
 						}
 						st.in.Add(1)
-						if send(p.ctx, out, v) != nil {
+						var err error
+						if mm != nil {
+							err = mm.handle(i, v, forward)
+						} else {
+							err = forward(v)
+						}
+						if err != nil {
 							return
 						}
-						st.out.Add(1)
 					case <-p.ctx.Done():
 						return
 					}
@@ -122,6 +144,7 @@ func (p *Pipeline) Merge[T any](name string, ins ...Stream[T]) Stream[T] {
 // the pace.  Each output must be consumed.
 func (p *Pipeline) Tee[T any](name string, in Stream[T], n int, opts ...Option) []Stream[T] {
 	cfg := p.stageConfig(opts)
+	rejectTick(p, name, &cfg, "Tee")
 	st := p.newStage(name)
 	src := consume(p, in, name)
 	outs := make([]chan T, n)
@@ -157,7 +180,7 @@ func (p *Pipeline) Tee[T any](name string, in Stream[T], n int, opts ...Option) 
 }
 
 // runProcessor is the engine of stages and sinks.  out is nil for a sink.
-func runProcessor[In, Out any](p *Pipeline, st *stage, cfg config, in <-chan In, out chan Out, fn StageFunc[In, Out]) {
+func runProcessor[In, Out any](p *Pipeline, st *stage, cfg config, in <-chan In, out chan Out, fn StageFunc[In, Out], tick func(emit func(Out) error) error) {
 	if out != nil {
 		defer close(out)
 	}
@@ -193,7 +216,69 @@ func runProcessor[In, Out any](p *Pipeline, st *stage, cfg config, in <-chan In,
 		}
 	}
 
+	// loopTick is the loop of a stage with a tick (always a single worker).  It
+	// tries a non-blocking receive first, so that under load the timer costs
+	// nothing; it blocks in a select that also waits for the timer only when
+	// the input is empty.  The periodic tick is also checked every 64 items, so
+	// that it fires under constant load.
+	loopTick := func() {
+		d := cfg.tick.interval
+		var timer *time.Timer
+		var ticker *time.Ticker
+		var tc <-chan time.Time
+		if cfg.tick.idle {
+			timer = time.NewTimer(d)
+			defer timer.Stop()
+			tc = timer.C
+		} else {
+			ticker = time.NewTicker(d)
+			defer ticker.Stop()
+			tc = ticker.C
+		}
+		fire := func() {
+			err := safely(func() error { return tick(emit) })
+			if err != nil && ctx.Err() == nil {
+				p.itemError(st, &cfg, nil, err)
+			}
+			if timer != nil {
+				timer.Reset(d)
+			}
+		}
+		n := 0
+		for {
+			var item In
+			var ok bool
+			select {
+			case item, ok = <-in: // fast path
+			default:
+				select {
+				case item, ok = <-in:
+				case <-tc:
+					fire()
+					continue
+				case <-ctx.Done():
+					return
+				}
+			}
+			if !ok {
+				return
+			}
+			handle(item, emit)
+			if timer != nil {
+				timer.Reset(d)
+			} else if n++; n&63 == 0 {
+				select {
+				case <-tc:
+					fire()
+				default:
+				}
+			}
+		}
+	}
+
 	switch {
+	case cfg.workers == 1 && tick != nil:
+		loopTick()
 	case cfg.workers == 1:
 		loop()
 	case cfg.ordered && out != nil:
