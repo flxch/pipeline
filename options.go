@@ -27,6 +27,8 @@ type ErrorEvent struct {
 	Err   error
 }
 
+// config holds the settings of a pipeline or of a single stage.  The pipeline
+// has defaults, and the options of a stage override them (see stageConfig).
 type config struct {
 	logger     *slog.Logger
 	bufferSize int
@@ -40,8 +42,10 @@ type config struct {
 	mergeMin   any // mergeMinSpec[T]
 }
 
+// discardLogger is the default logger: it discards everything.
 var discardLogger = slog.New(slog.DiscardHandler)
 
+// defaultConfig returns the settings of a pipeline without options.
 func defaultConfig() config {
 	return config{
 		logger:     discardLogger,
@@ -53,6 +57,7 @@ func defaultConfig() config {
 	}
 }
 
+// normalize replaces invalid values (negative sizes, nil logger) by usable ones.
 func (c *config) normalize() {
 	if c.logger == nil {
 		c.logger = discardLogger

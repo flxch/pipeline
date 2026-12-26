@@ -16,6 +16,9 @@ import (
 // reports it.
 type SourceFunc[T any] func(ctx context.Context, emit func(T) error) error
 
+// sourceImpl is the body of a source, as the pipeline runs it: like a
+// SourceFunc, with an additional function skip to report an item that could not
+// be decoded.
 type sourceImpl[T any] func(ctx context.Context, emit func(T) error, skip func(item any, err error)) error
 
 // AddSource adds a source that runs fn.  Its output is the returned stream.
@@ -26,6 +29,11 @@ func (p *Pipeline) AddSource[T any](name string, fn SourceFunc[T], opts ...Optio
 	})
 }
 
+// addSource registers a source stage that runs fn and returns its output
+// stream.  fn gets p.srcCtx, so Stop ends it, whereas the pipeline's own
+// context, which only an abort cancels, guards the sends: items already emitted
+// are delivered during a Stop.  If the stage has a tick option, a ticker
+// goroutine runs next to fn and is stopped before the output is closed.
 func addSource[T any](p *Pipeline, name string, cfg config, fn sourceImpl[T]) Stream[T] {
 	st := p.newStage(name)
 	tick := resolveTick[T](p, name, &cfg, false)

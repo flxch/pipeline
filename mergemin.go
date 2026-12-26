@@ -17,6 +17,8 @@ type mergeMiner[D any] interface {
 	closed(i int, send func(D) error) error
 }
 
+// mergeMinSpec creates the mergeMiner of a Merge with the given number of
+// inputs.  It is what WithMergeMin stores in the config (as any).
 type mergeMinSpec[D any] func(inputs int) mergeMiner[D]
 
 // WithMergeMin makes Merge forward watermarks as the minimum over its inputs.
@@ -63,6 +65,9 @@ func WithMergeMin[D, K any](mark func(D) (K, bool), build func(K) D, compare fun
 	return func(c *config) { c.mergeMin = spec }
 }
 
+// minState is the mergeMiner for items of type D whose watermarks have the
+// timestamp type K.  All its fields below mu are protected by mu, which is held
+// while a watermark is sent so that watermarks leave Merge in order.
 type minState[D, K any] struct {
 	mark    func(D) (K, bool)
 	build   func(K) D
@@ -77,6 +82,8 @@ type minState[D, K any] struct {
 	sentAny bool
 }
 
+// handle implements mergeMiner.  Ordinary items take no lock; only watermarks
+// do.
 func (m *minState[D, K]) handle(i int, v D, send func(D) error) error {
 	k, ok := m.mark(v)
 	if !ok {
@@ -91,6 +98,9 @@ func (m *minState[D, K]) handle(i int, v D, send func(D) error) error {
 	return m.advance(send)
 }
 
+// closed implements mergeMiner.  The deferred call in Merge reports every end
+// of an input, including an abort, in which case send fails and the error is
+// ignored.
 func (m *minState[D, K]) closed(i int, send func(D) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

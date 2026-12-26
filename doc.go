@@ -96,4 +96,30 @@
 //
 // [Pipeline.Stats] returns per-stage counters of received items, emitted
 // items, and errors.
+//
+// # To do
+//
+//   - The code was tested on a Go 1.24 tree that was derived mechanically from
+//     the Go 1.27 sources (methods rewritten to functions).  Compile and test
+//     with Go 1.27, including gofmt of the files with generic methods.
+//   - WithOrderCheck (a strict order check on a key, with the policies drop,
+//     ignore, log and fail) is planned but not implemented.
+//   - The loops of plain stages, sinks, Merge and Tee select on the input and
+//     the context for every item.  Trying a non-blocking receive first, as the
+//     tick loop and the stage package do, looked faster in a benchmark; apply
+//     it to all runners after benchmarking.
+//   - The idle tick resets a timer for every item (about 60 to 70 ns).  Checking
+//     an activity counter when the timer fires would be cheaper, at the price of
+//     an idle detection that is off by up to one interval.  The idle tick also
+//     ignores output activity.
+//   - A source tick runs in its own goroutine for all kinds of sources, so a
+//     mark can race with the source's own items.  For reader and scan sources
+//     the pump goroutine could emit the tick instead.
+//   - Merge with WithMergeMin has no timeout for an input that stays silent;
+//     give such an input a tick.  Ticks are refused for Merge, Tee and AddProcess.
+//   - Stats counts only the outputs of AddProcess stages.
+//   - Replace the real timers in the tick tests by testing/synctest.
+//   - Items are not ordered by the pipeline.  A reorder stage that holds items
+//     back until a watermark has passed them is future work; its home (this
+//     package, sliding/stage or a new package) is open.
 package pipeline

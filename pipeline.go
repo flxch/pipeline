@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 )
 
+// The errors that Start, Wait and Stats report.  Wiring errors are returned by
+// Start (joined), the others by Wait or by the Add functions.
 var (
 	ErrStarted       = errors.New("pipeline: already started")
 	ErrNotStarted    = errors.New("pipeline: not started")
@@ -29,7 +31,10 @@ type StageError struct {
 	Err   error
 }
 
+// Error implements error.
 func (e *StageError) Error() string { return fmt.Sprintf("pipeline: stage %q: %v", e.Stage, e.Err) }
+
+// Unwrap returns the wrapped error, so that errors.Is and errors.As work.
 func (e *StageError) Unwrap() error { return e.Err }
 
 // PanicError is the error reported when a user function panics.
@@ -38,6 +43,7 @@ type PanicError struct {
 	Stack []byte
 }
 
+// Error implements error.  The stack is available as the field Stack.
 func (e *PanicError) Error() string { return fmt.Sprintf("panic: %v", e.Value) }
 
 // StageStats is a snapshot of a stage's counters.
@@ -48,6 +54,8 @@ type StageStats struct {
 	Errors uint64 // items that failed
 }
 
+// stage holds the name and the counters of a stage.  The counters are atomic
+// because workers of one stage update them concurrently and Stats reads them.
 type stage struct {
 	name string
 	in   atomic.Uint64
@@ -62,6 +70,9 @@ type Stream[T any] struct {
 	node *node
 }
 
+// node represents the output of a stage in the wiring graph.  Start uses it to
+// find streams that nobody consumes, and consume to find streams that are
+// consumed twice.
 type node struct {
 	name     string
 	consumed bool
@@ -113,6 +124,8 @@ func New(opts ...Option) *Pipeline {
 	return p
 }
 
+// stageConfig returns the settings of a stage: the pipeline defaults with the
+// stage's options applied.
 func (p *Pipeline) stageConfig(opts []Option) config {
 	cfg := p.cfg
 	for _, o := range opts {
@@ -152,12 +165,16 @@ func (p *Pipeline) AddBuildError(err error) {
 	p.buildErrs = append(p.buildErrs, err)
 }
 
+// register adds the function that runs a stage.  Start launches all registered
+// functions, each in its own goroutine.
 func (p *Pipeline) register(run func()) {
 	p.mu.Lock()
 	p.runners = append(p.runners, run)
 	p.mu.Unlock()
 }
 
+// newStream creates the output channel of a stage and the Stream that wraps it
+// and records it in the wiring graph.  size is the channel's capacity.
 func newStream[T any](p *Pipeline, name string, size int) (chan T, Stream[T]) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -167,6 +184,10 @@ func newStream[T any](p *Pipeline, name string, size int) (chan T, Stream[T]) {
 	return ch, Stream[T]{ch: ch, node: n}
 }
 
+// consume marks the stream s as consumed by the stage named by and returns its
+// channel.  A zero stream or a stream that is consumed twice is a build error,
+// which Start reports; the returned channel is then unusable but harmless, since
+// nothing runs in that case.
 func consume[T any](p *Pipeline, s Stream[T], by string) <-chan T {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -222,6 +243,7 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	return nil
 }
 
+// isStarted reports whether Start has succeeded.
 func (p *Pipeline) isStarted() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -262,6 +284,7 @@ func (p *Pipeline) Stop() {
 // returns ErrAborted unless the pipeline failed earlier.
 func (p *Pipeline) Abort() { p.abort(ErrAborted) }
 
+// abort cancels the pipeline with the cause err unless it has finished already.
 func (p *Pipeline) abort(err error) {
 	if !p.isStarted() {
 		return
